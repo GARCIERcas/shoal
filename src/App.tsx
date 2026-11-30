@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Message, Prefs, Profile, Provider, Session, Step, Theme } from './types'
-import { DEMO_PROVIDER, demoSession, migrateSteps, runProvider } from './lib/providers'
+import type { Message, MessagePart, Prefs, Profile, Provider, Session, Theme } from './types'
+import { DEMO_PROVIDER, demoSession, runProvider } from './lib/providers'
 import { uid, useMediaQuery, usePersistent } from './lib/util'
 import { Sidebar } from './components/Sidebar'
 import { Chat } from './components/Chat'
 import { Settings, type SettingsTab } from './components/Settings'
-import { Sea } from './components/Sea'
 
 const SIDEBAR_MIN = 200
 const SIDEBAR_MAX = 440
@@ -25,21 +24,35 @@ const titleFrom = (text: string) => {
   return t.length > 48 ? t.slice(0, 46).trimEnd() + '…' : t
 }
 
-/** Сессии из прошлых версий: другой формат шагов и не завершённые стримы. */
-const migrate = (list: Session[]): Session[] =>
-  list.map((s) => ({
-    ...s,
-    messages: s.messages.map((m) =>
-      m.role === 'assistant'
-        ? {
-            ...m,
-            steps: migrateSteps(m.steps),
-            phase: m.phase ?? 'done',
-            streaming: false,
-          }
-        : m,
-    ),
-  }))
+type LegacyMessage = Message & {
+  phase?: string
+  steps?: { id?: string; title?: string; detail?: string; label?: string; output?: string; status?: string }[]
+}
+
+function restoreMessage(message: LegacyMessage): Message {
+  if (message.role === 'user') return message
+  const { steps, phase: _phase, ...m } = message
+  const parts: MessagePart[] = m.parts ?? [
+    ...(m.content ? [{ kind: 'text' as const, text: m.content }] : []),
+    ...(Array.isArray(steps) ? steps : []).flatMap((step): MessagePart[] => {
+      if (!step || step.status === 'pending' || (step.status === 'skipped' && !step.output)) return []
+      return [{
+        kind: 'tool', id: step.id ?? uid(), title: 'Архив · ' + (step.title ?? step.detail ?? step.label ?? ''),
+        output: step.output ?? '', status: step.status === 'error' ? 'error' : step.status === 'running' || step.status === 'skipped' ? 'stopped' : 'done',
+      }]
+    }),
+  ]
+  return {
+    ...m, content: '', streaming: false, summary: m.streaming ? 'прервано' : m.summary,
+    demo: m.demo ?? (m.id === 'd2'),
+    parts: parts.map((part) => part.kind === 'tool' && part.status === 'running' ? { ...part, status: 'stopped' } : part),
+  }
+}
+
+const migrate = (list: Session[]): Session[] => list.map((s) => ({
+  ...s,
+  messages: s.messages.map(restoreMessage),
+}))
 
 export function App() {
   const prefersDark = useMediaQuery('(prefers-color-scheme: dark)')
@@ -102,7 +115,7 @@ export function App() {
 
   /** cutAt: id сообщения, с которого история отбрасывается (повтор и правка). */
   const send = async (text: string, opts?: { providerId?: string; folders?: string[]; cutAt?: string }) => {
-    if (runningId) return
+    if (abortRef.current) return
     const base = ensureSession()
     const providerId = opts?.providerId ?? base.providerId
     const folders = opts?.folders ?? base.folders
@@ -111,7 +124,7 @@ export function App() {
     const cut = opts?.cutAt ? base.messages.findIndex((m) => m.id === opts.cutAt) : -1
     const prior = cut >= 0 ? base.messages.slice(0, cut) : base.messages
     const user: Message = { id: uid(), role: 'user', content: text }
-    const reply: Message = { id: uid(), role: 'assistant', content: '', steps: [], phase: 'reply', streaming: true }
+    const reply: Message = { id: uid(), role: 'assistant', content: '', parts: [], streaming: true, demo: provider.kind === 'demo' }
     const history = [...prior, user]
 
     patchSession(base.id, (s) => ({
@@ -129,32 +142,35 @@ export function App() {
     const started = performance.now()
 
     const patch = (fn: (m: Message) => Message) => patchMessage(base.id, reply.id, fn)
-    const patchStep = (i: number, fn: (s: Step) => Step) =>
-      patch((m) => ({ ...m, steps: (m.steps ?? []).map((s, j) => (j === i ? fn(s) : s)) }))
-
     try {
       await runProvider(
-        { provider, history, folders, signal: ctrl.signal },
+        { id: reply.id, provider, history, folders, signal: ctrl.signal },
         {
-          onText: (chunk) => patch((m) => ({ ...m, content: m.content + chunk })),
-          onPlan: (steps) => patch((m) => ({ ...m, phase: 'plan', steps })),
-          onStepStart: (i) => {
-            patch((m) => ({ ...m, phase: 'run' }))
-            patchStep(i, (s) => ({ ...s, status: 'running', startedAt: Date.now() }))
-          },
-          onStepText: (i, chunk) => patchStep(i, (s) => ({ ...s, output: s.output + chunk })),
-          onStepEnd: (i, status) => patchStep(i, (s) => ({ ...s, status, endedAt: Date.now() })),
+          onText: (chunk) => patch((m) => {
+            const parts = m.parts ?? []
+            const last = parts.at(-1)
+            return { ...m, parts: last?.kind === 'text'
+              ? [...parts.slice(0, -1), { kind: 'text', text: last.text + chunk }]
+              : [...parts, { kind: 'text', text: chunk }] }
+          }),
+          onToolStart: (tool) => patch((m) => ({ ...m, parts: [...(m.parts ?? []), tool] })),
+          onToolEnd: (id, result) => patch((m) => ({
+            ...m,
+            parts: m.parts?.map((part) => part.kind === 'tool' && part.id === id
+              ? { ...part, output: result.output, status: result.ok ? 'done' : 'error' }
+              : part),
+          })),
         },
       )
+      ctrl.signal.throwIfAborted()
       const secs = ((performance.now() - started) / 1000).toFixed(1)
-      patch((m) => ({ ...m, streaming: false, phase: 'done', summary: `done in ${secs}s` }))
+      patch((m) => ({ ...m, streaming: false, summary: `done in ${secs}s` }))
     } catch (e) {
       const aborted = ctrl.signal.aborted
       patch((m) => ({
         ...m,
         streaming: false,
-        phase: 'done',
-        steps: m.steps?.map((s) => (s.status === 'pending' || s.status === 'running' ? { ...s, status: 'skipped' } : s)),
+        parts: m.parts?.map((part) => part.kind === 'tool' && part.status === 'running' ? { ...part, status: 'stopped' } : part),
         error: aborted ? undefined : e instanceof Error ? e.message : String(e),
         summary: aborted ? 'остановлено' : undefined,
       }))
@@ -202,6 +218,7 @@ export function App() {
         running={runningId !== null && runningId === active?.id}
         busy={runningId !== null}
         sidebarOpen={sidebarOpen}
+        showSea={prefs.sea}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onNew={createSession}
         onSend={send}
@@ -209,11 +226,10 @@ export function App() {
         onRetry={retry}
         onEdit={(id, text) => send(text, { cutAt: id })}
         onRename={(title) => active && patchSession(active.id, (s) => ({ ...s, title }))}
-        onChangeFolders={(folders) => active && patchSession(active.id, (s) => ({ ...s, folders }))}
-        onChangeProvider={(providerId) => active && patchSession(active.id, (s) => ({ ...s, providerId }))}
+        onChangeFolders={(folders) => patchSession(ensureSession().id, (s) => ({ ...s, folders }))}
+        onChangeProvider={(providerId) => patchSession(ensureSession().id, (s) => ({ ...s, providerId }))}
         onOpenSettings={() => setSettingsTab('models')}
       />
-      {prefs.sea && <Sea />}
       {settingsTab && (
         <Settings
           tab={settingsTab}

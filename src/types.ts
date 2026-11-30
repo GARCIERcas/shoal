@@ -1,31 +1,22 @@
 export type Theme = 'light' | 'dark'
 
-/** Стадии шага: планирование, чтение, изменение, проверка */
-export type Stage = 'plan' | 'read' | 'edit' | 'test'
-
-export type StepStatus = 'pending' | 'running' | 'done' | 'error' | 'skipped'
-
-/** Один пункт плана. Пока не выполнен, он pending; при выполнении копит вывод в output. */
-export interface Step {
+export interface ToolActivity {
+  kind: 'tool'
   id: string
-  stage: Stage
   title: string
+  detail?: string
   output: string
-  status: StepStatus
-  startedAt?: number
-  endedAt?: number
+  status: 'running' | 'done' | 'error' | 'stopped'
 }
 
-/** Ход ответа: сначала текст, потом план, потом шаги по порядку. */
-export type Phase = 'reply' | 'plan' | 'run' | 'done'
+export type MessagePart = { kind: 'text'; text: string } | ToolActivity
 
 export interface Message {
   id: string
   role: 'user' | 'assistant'
-  /** Для ассистента: вступительный текст, который пишется до плана */
   content: string
-  steps?: Step[]
-  phase?: Phase
+  parts?: MessagePart[]
+  demo?: boolean
   /** Итоговая строка, например «done in 18.4s» */
   summary?: string
   error?: string

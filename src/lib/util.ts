@@ -2,15 +2,6 @@ import { useEffect, useState } from 'react'
 
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
 
-export const sleep = (ms: number, signal?: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    const t = setTimeout(resolve, ms)
-    signal?.addEventListener('abort', () => {
-      clearTimeout(t)
-      reject(new DOMException('Aborted', 'AbortError'))
-    })
-  })
-
 /** Состояние, которое сохраняется в localStorage. */
 export function usePersistent<T>(key: string, initial: T | (() => T)) {
   const [value, setValue] = useState<T>(() => {

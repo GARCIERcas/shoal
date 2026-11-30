@@ -1,10 +1,5 @@
 import { useState } from 'react'
-import type { Stage } from '../types'
 import { IconCheck, IconCopy } from './Icons'
-
-/** Общие мелкие элементы интерфейса. Мотив рыбки из DESIGN.md здесь не используется: он только в море (Sea.tsx). */
-
-export const STAGE_LABEL: Record<Stage, string> = { plan: 'план', read: 'чтение', edit: 'правка', test: 'проверка' }
 
 /** Индикатор работы: три цветные точки. */
 export function Spinner({ className = '' }: { className?: string }) {
@@ -20,15 +15,14 @@ export function Spinner({ className = '' }: { className?: string }) {
 export function Logo() {
   return (
     <span className="logo">
-      <span className="logo-dot" aria-hidden />
+      <FishMark />
       shoal
     </span>
   )
 }
 
-/** Метка стадии шага: цветная таблетка. */
-export function StageTag({ stage }: { stage: Stage }) {
-  return <span className={`stage-tag stage-${stage}`}>{STAGE_LABEL[stage]}</span>
+export function FishMark() {
+  return <span className="fish-mark mono" aria-hidden="true">∘o&gt;</span>
 }
 
 /** Кнопка «Скопировать» с короткой отметкой об успехе. */

@@ -2,9 +2,17 @@
  * Мост к нативной оболочке. В Electron preload кладёт API в window.shoal,
  * в браузере используются веб-фолбэки.
  */
+export interface ToolResult {
+  output: string
+  ok: boolean
+}
+
 export interface ShoalBridge {
   platform: string
   selectFolders: () => Promise<string[]>
+  openWorkspace: (id: string, folders: string[]) => Promise<string[]>
+  closeWorkspace: (id: string) => Promise<void>
+  runTool: (id: string, name: string, input: Record<string, unknown>) => Promise<ToolResult>
 }
 
 declare global {
@@ -13,8 +21,6 @@ declare global {
     showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<{ name: string }>
   }
 }
-
-export const isElectron = () => Boolean(window.shoal)
 
 export async function pickFolders(): Promise<string[]> {
   if (window.shoal) return window.shoal.selectFolders()

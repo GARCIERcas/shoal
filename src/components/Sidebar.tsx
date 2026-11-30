@@ -54,7 +54,10 @@ export function Sidebar(p: Props) {
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase()
     const list = [...p.sessions]
-      .filter((s) => !q || s.title.toLowerCase().includes(q) || s.messages.some((m) => m.content.toLowerCase().includes(q)))
+      .filter((s) => !q || s.title.toLowerCase().includes(q) || s.messages.some((m) =>
+        m.content.toLowerCase().includes(q) ||
+        m.parts?.some((part) => part.kind === 'text' && part.text.toLowerCase().includes(q)),
+      ))
       .sort((a, b) => b.updatedAt - a.updatedAt)
     const map = new Map<string, Session[]>()
     for (const s of list) {

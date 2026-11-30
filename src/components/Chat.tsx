@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Message, Provider, Session, Step } from '../types'
+import type { Message, Provider, Session, ToolActivity } from '../types'
 import { Markdown } from './Markdown'
-import { CopyButton, Spinner, StageTag } from './UI'
+import { CopyButton, FishMark, Spinner } from './UI'
 import { Composer } from './Composer'
+import { Sea } from './Sea'
 import { IconChevronRight, IconEdit, IconPlay, IconPlus, IconRetry, IconSidebar } from './Icons'
 
 interface Props {
@@ -11,6 +12,7 @@ interface Props {
   running: boolean
   busy: boolean
   sidebarOpen: boolean
+  showSea: boolean
   onToggleSidebar: () => void
   onNew: () => void
   onSend: (text: string, opts?: { providerId?: string; folders?: string[] }) => void
@@ -32,15 +34,15 @@ export function Chat(p: Props) {
   const last = messages[messages.length - 1]
   const lastUserId = [...messages].reverse().find((m) => m.role === 'user')?.id
 
+  useEffect(() => {
+    stick.current = true
+  }, [p.session?.id])
+
   // Автопрокрутка, пока пользователь сам не прокрутил вверх
   useEffect(() => {
     const el = scrollRef.current
     if (el && stick.current) el.scrollTo({ top: el.scrollHeight })
-  }, [last?.content, last?.steps, messages.length])
-
-  useEffect(() => {
-    stick.current = true
-  }, [p.session?.id])
+  }, [last, p.session?.id])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -64,6 +66,7 @@ export function Chat(p: Props) {
 
   return (
     <main className="chat">
+      {p.showSea && <Sea />}
       <header className="chat-head">
         {!p.sidebarOpen && (
           <div className="chat-head-actions">
@@ -104,7 +107,6 @@ export function Chat(p: Props) {
                 onClick={() =>
                   p.onSend('Пользователей выкидывает из аккаунта через час. Найди причину и почини.', {
                     providerId: 'demo',
-                    folders: folders.length ? folders : ['~/projects/shoal-web'],
                   })
                 }
               >
@@ -123,7 +125,8 @@ export function Chat(p: Props) {
                   onEdit={(text) => p.onEdit(m.id, text)}
                 />
               ) : (
-                <AssistantMessage key={m.id} m={m} canRetry={!p.busy && m.id === last?.id} onRetry={p.onRetry} />
+                <AssistantMessage key={m.id} m={m} workspace={folders.length === 1 ? folders[0] : undefined}
+                  canRetry={!p.busy && m.id === last?.id} onRetry={p.onRetry} />
               ),
             )}
           </div>
@@ -234,50 +237,39 @@ function UserMessage({ m, canEdit, onEdit }: { m: Message; canEdit: boolean; onE
   )
 }
 
-/** Текст ответа целиком: вступление и вывод шагов. Для копирования. */
 const fullText = (m: Message) =>
-  [m.content, ...(m.steps ?? []).filter((s) => s.output.trim()).map((s, i) => `${i + 1}. ${s.title}\n\n${s.output}`)].join('\n\n')
+  m.parts?.map((part) => part.kind === 'text'
+    ? part.text
+    : [[part.title, part.detail].filter(Boolean).join(' · '), part.output].filter(Boolean).join('\n'),
+  ).join('\n\n') ?? m.content
 
-function AssistantMessage({ m, canRetry, onRetry }: { m: Message; canRetry: boolean; onRetry: () => void }) {
-  const steps = m.steps ?? []
-  const waitingText = m.streaming && m.phase === 'reply' && !m.content
-  const planning = m.streaming && m.phase === 'reply' && !!m.content
-  const doneCount = steps.filter((s) => s.status === 'done').length
+function AssistantMessage({ m, workspace, canRetry, onRetry }: { m: Message; workspace?: string; canRetry: boolean; onRetry: () => void }) {
+  const parts = m.parts ?? []
+  const last = parts.at(-1)
+  const waiting = m.streaming && (!last || (last.kind === 'tool' && last.status !== 'running'))
   const ok = m.summary?.startsWith('done')
+  const blocks: (Extract<NonNullable<Message['parts']>[number], { kind: 'text' }> | ToolActivity[])[] = []
+  for (const part of parts) {
+    const block = blocks.at(-1)
+    if (part.kind === 'text') blocks.push(part)
+    else if (Array.isArray(block)) block.push(part)
+    else blocks.push([part])
+  }
 
   return (
     <div className="msg msg-assistant">
       <div className="who">
-        <span className="who-dot" aria-hidden />
-        shoal
+        <FishMark />
+        {m.demo ? 'shoal · демо' : 'shoal'}
       </div>
-      {waitingText && (
+      {blocks.map((block, index) => Array.isArray(block)
+        ? <ToolLog key={block[0].id} tools={block} workspace={workspace} />
+        : <Markdown key={index} text={block.text} />)}
+      {m.streaming && last?.kind === 'text' && <span className="caret" aria-hidden />}
+      {waiting && (
         <div className="thinking">
           <Spinner /> думаю
         </div>
-      )}
-      {m.content && <Markdown text={m.content} />}
-      {m.streaming && m.phase === 'reply' && m.content && <span className="caret" aria-hidden />}
-
-      {planning && <PlanningHint />}
-
-      {steps.length > 0 && (
-        <section className="plan" aria-label="План">
-          <header className="plan-head">
-            <span className="plan-title">План</span>
-            <span className="plan-count mono">
-              {doneCount}/{steps.length}
-            </span>
-            <span className="plan-bar" aria-hidden>
-              <span style={{ width: `${(doneCount / steps.length) * 100}%` }} />
-            </span>
-          </header>
-          <ol className="steps">
-            {steps.map((s, i) => (
-              <StepView key={s.id} s={s} n={i + 1} />
-            ))}
-          </ol>
-        </section>
       )}
 
       {m.error && <p className="error">Не получилось: {m.error}</p>}
@@ -285,7 +277,10 @@ function AssistantMessage({ m, canRetry, onRetry }: { m: Message; canRetry: bool
       {!m.streaming && (
         <div className="msg-foot">
           {m.summary && (
-            <span className={`summary mono ${ok ? 'summary-ok' : ''}`}>{ok ? `готово · ${m.summary.replace('done in ', '')}` : m.summary}</span>
+            <span className={ok ? 'summary mono summary-ok' : 'summary mono'}>
+              {ok && <span className="summary-fish" aria-hidden="true">·∘oO&gt;</span>}
+              {ok ? 'готово · ' + m.summary.replace('done in ', '') : m.summary}
+            </span>
           )}
           <div className="msg-actions">
             <CopyButton text={fullText(m)} label="Скопировать ответ" />
@@ -301,60 +296,54 @@ function AssistantMessage({ m, canRetry, onRetry }: { m: Message; canRetry: bool
   )
 }
 
-function PlanningHint() {
-  // Подсказка появляется, когда текст дописан, а плана ещё нет
-  const [show, setShow] = useState(false)
-  useEffect(() => {
-    const t = setTimeout(() => setShow(true), 900)
-    return () => clearTimeout(t)
-  }, [])
-  if (!show) return null
+const TOOL_STATUS: Record<ToolActivity['status'], string> = {
+  running: 'в работе', done: 'готово', error: 'ошибка', stopped: 'остановлено',
+}
+
+const TOOL_MARK = new Map([
+  ['Просмотр папки', 'o'],
+  ['Чтение файла', 'o'],
+  ['Изменение файла', 'O'],
+  ['Создание файла', 'O'],
+  ['Команда', '○'],
+])
+
+function ToolLog({ tools, workspace }: { tools: ToolActivity[]; workspace?: string }) {
   return (
-    <div className="thinking planning">
-      <Spinner /> планирую шаги
-    </div>
+    <section className="tool-log mono" aria-label="Журнал действий">
+      <header className="tool-log-head">
+        <span className="tool-log-dots" aria-hidden="true"><i /><i /><i /></span>
+        <span className="tool-log-label" title={workspace}>{workspace ?? 'журнал действий'}</span>
+      </header>
+      {tools.map((tool) => <ToolView key={tool.id} tool={tool} />)}
+    </section>
   )
 }
 
-const dur = (s: Step) => (s.startedAt && s.endedAt ? `${((s.endedAt - s.startedAt) / 1000).toFixed(1)}s` : '')
-
-function StepView({ s, n }: { s: Step; n: number }) {
-  const [open, setOpen] = useState(s.status === 'running')
-  const userToggled = useRef(false)
-
-  // Текущий шаг раскрыт, завершённый сворачивается, если пользователь не трогал его сам
-  useEffect(() => {
-    if (userToggled.current) return
-    setOpen(s.status === 'running')
-  }, [s.status])
-
-  const canOpen = s.output.trim().length > 0
+function ToolView({ tool }: { tool: ToolActivity }) {
+  const [open, setOpen] = useState<boolean | undefined>()
+  const canOpen = !!tool.output.trim()
+  const expanded = canOpen && (open ?? tool.status === 'error')
+  const row = (
+    <>
+      <span className="tool-mark" aria-hidden="true">{TOOL_MARK.get(tool.title) ?? '·'}</span>
+      <span className="tool-title">{tool.title}</span>
+      <span className="tool-detail">{tool.detail}</span>
+      <span className="tool-status">{TOOL_STATUS[tool.status]}</span>
+      {tool.status === 'running' && <span className="tool-cursor" aria-hidden="true" />}
+      {canOpen && <IconChevronRight className="tool-chevron" width={14} height={14} aria-hidden />}
+    </>
+  )
   return (
-    <li className={`step step-${s.status} ${open && canOpen ? 'open' : ''}`}>
-      <button
-        className="step-row"
-        onClick={() => {
-          if (!canOpen) return
-          userToggled.current = true
-          setOpen((v) => !v)
-        }}
-        aria-expanded={canOpen ? open : undefined}
-        disabled={!canOpen}
-      >
-        <span className="step-mark" aria-hidden>
-          {s.status === 'running' ? <Spinner /> : <span className={`step-n step-n-${s.status}`}>{s.status === 'error' ? '×' : n}</span>}
-        </span>
-        <span className="step-title">{s.title}</span>
-        <StageTag stage={s.stage} />
-        <span className="step-meta mono">{dur(s)}</span>
-        <IconChevronRight className="step-chev" width={14} height={14} />
-      </button>
-      {open && canOpen && (
-        <div className="step-body">
-          <Markdown text={s.output} />
-          {s.status === 'running' && <span className="caret" aria-hidden />}
-        </div>
+    <div className={'tool tool-' + tool.status}>
+      {canOpen ? (
+        <button className="tool-row" onClick={() => setOpen(!expanded)} aria-expanded={expanded}>
+          {row}
+        </button>
+      ) : (
+        <div className="tool-row" role={tool.status === 'running' ? 'status' : undefined}>{row}</div>
       )}
-    </li>
+      {expanded && <pre className="tool-output" tabIndex={0} aria-label="Вывод инструмента">{tool.output}</pre>}
+    </div>
   )
 }
